@@ -2,7 +2,7 @@
 /**
  * Plugin Name: INFOS10 Affiliate Cards
  * Description: Create responsive affiliate product boxes with country-specific links, automatic product popups, layouts and click tracking.
- * Version: 1.5.1
+ * Version: 1.6.1
  * Author: INFOS10
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -281,6 +281,86 @@ final class INFOS10_Product_Box {
         add_action( 'wp_footer', array( $this, 'render_automatic_popups' ), 20 );
         add_action( 'wp_ajax_infos10_product_click', array( $this, 'track_click' ) );
         add_action( 'wp_ajax_nopriv_infos10_product_click', array( $this, 'track_click' ) );
+        add_action( 'admin_menu', array( $this, 'add_plugin_settings_page' ) );
+        add_action( 'admin_init', array( $this, 'register_plugin_settings' ) );
+        add_action( 'init', array( $this, 'register_product_block' ) );
+        add_action( 'rest_api_init', array( $this, 'register_product_rest_route' ) );
+    }
+
+    public function add_plugin_settings_page() {
+        add_submenu_page( 'edit.php?post_type=' . self::POST_TYPE, 'INFOS10 Affiliate Cards Settings', 'Settings', 'manage_options', 'infos10-affiliate-cards', array( $this, 'render_plugin_settings_page' ) );
+    }
+
+    public function register_plugin_settings() {
+        register_setting( 'infos10_affiliate_cards_settings', 'infos10_affiliate_cards_settings', array( $this, 'sanitize_plugin_settings' ) );
+    }
+
+    public function sanitize_plugin_settings( $input ) {
+        $input = is_array( $input ) ? $input : array();
+        $frequency = isset( $input['frequency'] ) ? sanitize_key( $input['frequency'] ) : '24h';
+        $allowed = array( 'every', 'session', 'per_post', '24h', '3d', 'once' );
+        return array(
+            'frequency' => in_array( $frequency, $allowed, true ) ? $frequency : '24h',
+            'all_posts' => ! empty( $input['all_posts'] ) ? 1 : 0,
+            'clean_uninstall' => ! empty( $input['clean_uninstall'] ) ? 1 : 0,
+        );
+    }
+
+    public function render_plugin_settings_page() {
+        if ( ! current_user_can( 'manage_options' ) ) { return; }
+        $settings = get_option( 'infos10_affiliate_cards_settings', array() );
+        $frequency = isset( $settings['frequency'] ) ? $settings['frequency'] : '24h';
+        $all_posts = ! isset( $settings['all_posts'] ) || ! empty( $settings['all_posts'] );
+        $clean = ! empty( $settings['clean_uninstall'] );
+        ?>
+        <div class="wrap"><h1>INFOS10 Affiliate Cards Settings</h1>
+        <form method="post" action="options.php">
+        <?php settings_fields( 'infos10_affiliate_cards_settings' ); ?>
+        <table class="form-table" role="presentation">
+        <tr><th scope="row"><label for="i10_global_frequency">Global Popup Frequency</label></th><td>
+        <select id="i10_global_frequency" name="infos10_affiliate_cards_settings[frequency]">
+        <option value="every" <?php selected( $frequency, 'every' ); ?>>Every Visit – one popup on each eligible page visit</option>
+        <option value="session" <?php selected( $frequency, 'session' ); ?>>Once per Session – one popup per browser session</option>
+        <option value="per_post" <?php selected( $frequency, 'per_post' ); ?>>Once per Post – each post can show one popup once</option>
+        <option value="24h" <?php selected( $frequency, '24h' ); ?>>Once per 24 Hours – one popup site-wide</option>
+        <option value="3d" <?php selected( $frequency, '3d' ); ?>>Once per 3 Days – one popup site-wide</option>
+        <option value="once" <?php selected( $frequency, 'once' ); ?>>Once Only – one popup ever for this browser</option>
+        </select><p class="description">The limit applies across all products and pages. Products rotate so the next eligible popup uses the next product.</p></td></tr>
+        <tr><th scope="row">Popup placement</th><td><label><input type="checkbox" name="infos10_affiliate_cards_settings[all_posts]" value="1" <?php checked( $all_posts ); ?>> Allow enabled automatic popups on all posts and pages</label><p class="description">When unchecked, each product popup will only appear on the Post IDs specified in that product's settings.</p></td></tr>
+        <tr><th scope="row">Clean data on uninstall</th><td><label><input type="checkbox" name="infos10_affiliate_cards_settings[clean_uninstall]" value="1" <?php checked( $clean ); ?>> Delete all INFOS10 Affiliate Cards data when the plugin is deleted</label><p class="description"><strong>Warning:</strong> this permanently deletes all product boxes, their settings and click counts. It also removes this plugin's product blocks from post content. Keep this unchecked to preserve data if you may reinstall later.</p></td></tr>
+        </table><?php submit_button(); ?></form></div>
+        <?php
+    }
+
+    public function register_product_rest_route() {
+        register_rest_route( 'infos10/v1', '/products', array(
+            'methods' => 'GET', 'permission_callback' => function() { return current_user_can( 'edit_posts' ); },
+            'callback' => function( $request ) {
+                $search = sanitize_text_field( $request->get_param( 'search' ) );
+                $args = array( 'post_type' => self::POST_TYPE, 'post_status' => 'publish', 'numberposts' => 100, 'orderby' => 'title', 'order' => 'ASC' );
+                if ( $search ) { $args['s'] = $search; }
+                $posts = get_posts( $args ); $out = array();
+                foreach ( $posts as $post ) { $out[] = array( 'id' => $post->ID, 'title' => get_the_title( $post ), 'url' => get_permalink( $post ) ); }
+                return rest_ensure_response( $out );
+            }
+        ) );
+    }
+
+    public function register_product_block() {
+        register_block_type( 'infos10/product-box', array(
+            'api_version' => 2,
+            'editor_script' => 'infos10-product-box-block',
+            'render_callback' => array( $this, 'render_product_block' ),
+            'attributes' => array( 'productId' => array( 'type' => 'integer', 'default' => 0 ) ),
+        ) );
+        wp_register_script( 'infos10-product-box-block', plugins_url( 'assets/product-block.js', __FILE__ ), array( 'wp-blocks', 'wp-element', 'wp-components', 'wp-block-editor', 'wp-api-fetch', 'wp-data' ), '1.6.1', true );
+        wp_localize_script( 'infos10-product-box-block', 'i10ProductBlock', array( 'restUrl' => esc_url_raw( rest_url( 'infos10/v1/products' ) ), 'nonce' => wp_create_nonce( 'wp_rest' ) ) );
+    }
+
+    public function render_product_block( $attributes ) {
+        $id = isset( $attributes['productId'] ) ? absint( $attributes['productId'] ) : 0;
+        if ( ! $id || self::POST_TYPE !== get_post_type( $id ) || 'publish' !== get_post_status( $id ) ) { return ''; }
+        return $this->render_shortcode( array( 'id' => $id ) );
     }
 
     public function register_post_type() {
@@ -550,7 +630,7 @@ final class INFOS10_Product_Box {
         $screen = get_current_screen();
         if ( ! $screen || self::POST_TYPE !== $screen->post_type ) { return; }
         wp_enqueue_media();
-        wp_enqueue_style( 'infos10-affiliate-cards-admin', plugins_url( 'assets/admin.css', __FILE__ ), array(), '1.5.0' );
+        wp_enqueue_style( 'infos10-affiliate-cards-admin', plugins_url( 'assets/admin.css', __FILE__ ), array(), '1.6.0' );
         $admin_js = <<<'I10ADMINJS'
 jQuery(function($){
   function updatePopupCountryCount(){
@@ -651,7 +731,7 @@ I10ADMINJS;
     }
 
     public function register_frontend_assets() {
-        wp_register_style( 'infos10-affiliate-cards', plugins_url( 'assets/frontend.css', __FILE__ ), array(), '1.5.0' );
+        wp_register_style( 'infos10-affiliate-cards', plugins_url( 'assets/frontend.css', __FILE__ ), array(), '1.6.0' );
         wp_enqueue_style( 'infos10-affiliate-cards' );
         $css = '
         .infos10-product-wrap{display:flex;width:100%;margin:24px 0;box-sizing:border-box}
@@ -714,10 +794,13 @@ I10ADMINJS;
         if ( empty( $products ) ) { return; }
         $page_id = is_singular() ? get_queried_object_id() : 0;
         $items = array();
+        $global_settings = get_option( 'infos10_affiliate_cards_settings', array() );
+        $global_frequency = isset( $global_settings['frequency'] ) ? $global_settings['frequency'] : '24h';
+        $global_all_posts = ! isset( $global_settings['all_posts'] ) || ! empty( $global_settings['all_posts'] );
         foreach ( $products as $product ) {
             $ids_raw = (string) get_post_meta( $product->ID, '_infos10_popup_post_ids', true );
             $ids = array_filter( array_map( 'absint', preg_split( '/[,\s]+/', $ids_raw ) ) );
-            if ( ! empty( $ids ) && ( ! $page_id || ! in_array( $page_id, $ids, true ) ) ) { continue; }
+            if ( ! $global_all_posts && ( empty( $ids ) || ! $page_id || ! in_array( $page_id, $ids, true ) ) ) { continue; }
             $popup_countries = get_post_meta( $product->ID, '_infos10_popup_countries', true );
             $popup_countries = is_array( $popup_countries ) ? $popup_countries : array();
             if ( ! empty( $popup_countries ) ) {
@@ -737,7 +820,7 @@ I10ADMINJS;
             $items[] = array(
                 'id' => (int) $product->ID,
                 'delay' => min( 300, absint( get_post_meta( $product->ID, '_infos10_popup_delay', true ) ) ),
-                'frequency' => get_post_meta( $product->ID, '_infos10_popup_frequency', true ) ?: 'session',
+                'frequency' => $global_frequency,
                 'position' => get_post_meta( $product->ID, '_infos10_popup_position', true ) ?: 'center',
                 'devices' => $devices,
                 'html' => $html,
@@ -748,7 +831,7 @@ I10ADMINJS;
         wp_enqueue_script( 'infos10-affiliate-cards-popup' );
         ?>
 
-        <div id="i10-auto-popup" data-popup-items="<?php echo esc_attr( wp_json_encode( $items ) ); ?>" role="dialog" aria-modal="true" aria-label="Recommended product"><div class="i10-popup-panel"><button type="button" class="i10-popup-close" aria-label="Close popup">&times;</button><div class="i10-popup-content"></div></div></div>
+        <div id="i10-auto-popup" data-global-frequency="<?php echo esc_attr( $global_frequency ); ?>" data-popup-items="<?php echo esc_attr( wp_json_encode( $items ) ); ?>" role="dialog" aria-modal="true" aria-label="Recommended product"><div class="i10-popup-panel"><button type="button" class="i10-popup-close" aria-label="Close popup">&times;</button><div class="i10-popup-content"></div></div></div>
 <?php
     }
 
@@ -826,8 +909,8 @@ I10ADMINJS;
 new INFOS10_Product_Box();
 
 add_action( 'wp_enqueue_scripts', function() {
-    wp_register_script( 'infos10-affiliate-cards-popup', plugins_url( 'assets/popup.js', __FILE__ ), array(), '1.5.0', true );
-    wp_register_script( 'infos10-affiliate-cards-tracking', plugins_url( 'assets/tracking.js', __FILE__ ), array(), '1.5.0', true );
+    wp_register_script( 'infos10-affiliate-cards-popup', plugins_url( 'assets/popup.js', __FILE__ ), array(), '1.6.1', true );
+    wp_register_script( 'infos10-affiliate-cards-tracking', plugins_url( 'assets/tracking.js', __FILE__ ), array(), '1.6.1', true );
     wp_enqueue_script( 'infos10-affiliate-cards-tracking' );
     wp_add_inline_script( 'infos10-affiliate-cards-tracking', 'window.i10AffiliateCards = ' . wp_json_encode( array( 'ajaxUrl' => admin_url( 'admin-ajax.php' ) ) ) . ';', 'before' );
 } );
